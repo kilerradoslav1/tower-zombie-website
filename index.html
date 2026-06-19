@@ -1222,6 +1222,37 @@ function doUpgMultishot(){
   writeSave();
   addLog(`Multi-Shot → LVL ${SAVE.multishotLvl} (${1+SAVE.multishotLvl} bullets!)`,'m');
 }
+// Starts a real money purchase via Stripe Checkout. Requires login. The
+// player is redirected to Stripe's own secure payment page — we never see
+// card details, and diamonds are only granted after Stripe confirms payment
+// via the webhook (server-side), never just because the browser came back.
+// Called from the real diamond-pack UI in the shop, which passes price in
+// dollars (e.g. 4.99) — we convert to cents here since Stripe expects cents.
+function buyIAP(diamonds, priceInDollars){
+  const priceInCents = Math.round(priceInDollars * 100);
+  requireLogin(async ()=>{
+    try{
+      const res=await fetch(`${SERVER_URL}/create-checkout-session`,{
+        method:'POST',
+        headers:{
+          'Content-Type':'application/json',
+          'Authorization':`Bearer ${currentSession.access_token}`,
+        },
+        body:JSON.stringify({diamonds, priceInCents}),
+      });
+      const data=await res.json();
+      if(!res.ok||!data.url){
+        addLog(data.error||'Could not start checkout','x');
+        return;
+      }
+      // Redirect the whole page to Stripe's real payment page
+      window.location.href=data.url;
+    }catch(e){
+      addLog('Server unreachable — checkout failed','x');
+    }
+  });
+}
+
 function doDiaUpg(k){
   const cost=diaShopCost(k);
   if(SAVE.diamonds<cost)return;
@@ -3781,14 +3812,10 @@ function buySpeed(tier){
   addLog(`${tier}× Speed unlocked! 🚀`,'x');
 }
 
-function buyIAP(diamonds,price){
-  // Future: real payment. For now show a message.
-  alert(`Purchase not yet available!\n\nYou would receive ${diamonds} 💎 for $${price.toFixed(2)}.\n\nPayment methods (coming soon):\nPayPal · Stripe · Google Pay · Apple Pay · Credit Card`);
-}
-
 function renderDiaShop(){
   const el=document.getElementById('dia-shop-content');
   el.innerHTML='';
+
   // ── DAILY ADS ──
   const adSection=document.createElement('div');
   const adsToday=adsWatchedToday();
@@ -4672,7 +4699,25 @@ function init(){
   resizeCv();
   setTimeout(()=>{ resizeCv(); }, 50);
   initFromSave();
-  restoreSession().then(()=>{ if(currentSession) ensurePlayerRow(); });
+  restoreSession().then(async ()=>{
+    if(currentSession){
+      await ensurePlayerRow();
+      // If we just got redirected back from a Stripe payment, re-sync the
+      // balance once more (webhook is usually instant but not guaranteed
+      // to land before this redirect completes) and let the player know.
+      const params=new URLSearchParams(window.location.search);
+      if(params.get('payment')==='success'){
+        await ensurePlayerRow();
+        addLog('💎 Payment successful! Diamonds added.','x');
+      } else if(params.get('payment')==='cancelled'){
+        addLog('Payment cancelled','x');
+      }
+      // Clean the URL so refreshing the page doesn't re-trigger this
+      if(params.has('payment')){
+        window.history.replaceState({}, '', window.location.pathname);
+      }
+    }
+  });
   updateRegenBadge();
   renderDiamondCount();
   updateAutomergeBtn();
